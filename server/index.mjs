@@ -1,9 +1,9 @@
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createAccount, createClient, isSuccessful } from 'genlayer-js'
+import { createAccount, createClient } from 'genlayer-js'
 import { studionet } from 'genlayer-js/chains'
-import { TransactionHashVariant } from 'genlayer-js/types'
+import { checkFood } from './check-food.mjs'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
@@ -26,7 +26,6 @@ if (!PRIVATE_KEY || !/^0x[0-9a-fA-F]{64}$/.test(PRIVATE_KEY)) {
 
 const account = createAccount(PRIVATE_KEY)
 const walletClient = createClient({ chain: studionet, account })
-const readClient = createClient({ chain: studionet })
 
 // The contract stores only one last_result, so checks must run one at a time.
 let queue = Promise.resolve()
@@ -110,58 +109,13 @@ function validateInput(body) {
   return { foodName, allergies }
 }
 
-async function checkFood(foodName, allergies) {
-  const write = {
-    address: CONTRACT_ADDRESS,
-    functionName: 'check_food',
-    args: [foodName, allergies],
-  }
-
-  const estimate = await walletClient.estimateTransactionFeesForWrite(write)
-  const hash = await walletClient.writeContract({
-    ...write,
-    fees: {
-      distribution: estimate.distribution,
-      feeValue: estimate.feeValue,
-    },
+function runCheck(foodName, allergies) {
+  return checkFood({
+    walletClient,
+    contractAddress: CONTRACT_ADDRESS,
+    foodName,
+    allergies,
   })
-
-  const receipt = await walletClient.waitForTransactionReceipt({
-    hash,
-    waitUntil: 'finalized',
-    retries: 240,
-    interval: 3000,
-  })
-
-  if (!isSuccessful(receipt)) {
-    const detail = [receipt.statusName, receipt.txExecutionResultName]
-      .filter(Boolean)
-      .join(' / ')
-    throw new Error(
-      `Contract execution failed${detail ? ` (${detail})` : ''}.`,
-    )
-  }
-
-  const raw = await readClient.readContract({
-    address: CONTRACT_ADDRESS,
-    functionName: 'get_last_result',
-    args: [],
-    transactionHashVariant: TransactionHashVariant.LATEST_FINAL,
-  })
-
-  let result
-
-  try {
-    result = typeof raw === 'string' ? JSON.parse(raw) : raw
-  } catch {
-    throw new Error('The contract returned an unreadable assessment.')
-  }
-
-  if (!result || typeof result !== 'object') {
-    throw new Error('The contract returned an unreadable assessment.')
-  }
-
-  return { result, txHash: hash }
 }
 
 const server = createServer(async (request, response) => {
@@ -178,7 +132,7 @@ const server = createServer(async (request, response) => {
   try {
     const body = await readBody(request)
     const { foodName, allergies } = validateInput(body)
-    const result = await runQueued(() => checkFood(foodName, allergies))
+    const result = await runQueued(() => runCheck(foodName, allergies))
     sendJson(response, 200, result)
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 502

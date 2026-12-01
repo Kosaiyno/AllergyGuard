@@ -31,11 +31,12 @@ Node relayer (server/index.mjs)
 GenLayer StudioNet contract
         │  AI research + validator consensus
         ▼
-get_last_result() → parsed assessment
+submitted transaction's return data → parsed assessment
 ```
 
 - **Frontend:** React, TypeScript, Tailwind CSS v4, Vite.
 - **Relayer:** Node HTTP server using `genlayer-js`. Keeps the private key server-side.
+- **Result binding:** the relayer reads the assessment from its own finalized transaction receipt, not from the shared `get_last_result()` slot.
 - **Contract:** `AllergyGuard` at `0xCC13DB169A50db1c0B0E9fC327A9825F6Ac76151` on StudioNet.
 
 ## Smart contract
@@ -49,6 +50,19 @@ The Intelligent Contract source is included at [`contracts/allergyguard.py`](con
 - **View methods:** `get_last_result()`, `get_check_count()`
 
 The contract researches known ingredients through web sources, uses an LLM prompt to assess them against the declared allergies, and requires independent GenLayer validators to agree on the risk level and allergen matches before finalizing the result.
+
+### Result integrity
+
+`check_food` stores its latest assessment in a single `last_result` slot for contract-level state, so `get_last_result()` is not safe for per-request retrieval: another caller can finalize a newer check and overwrite the slot between this request's finalization and its read.
+
+The relayer therefore takes the assessment from the return data of the transaction it submitted:
+
+1. Submit `check_food` and wait for finalization (`server/check-food.mjs`).
+2. Decode the contract's return value from that transaction's finalized leader receipt.
+3. Verify the returned `food_name` and `allergies_checked` match the submitted request.
+4. Return that assessment. If the receipt has no matching return data, the request fails instead of reading the shared slot.
+
+`server/check-food.test.mjs` is the regression check for this: it simulates another caller writing a different assessment between finalization and retrieval, then asserts the original request still receives its own assessment.
 
 ## Setup
 
@@ -94,6 +108,7 @@ Vite proxies `/api` requests to `http://localhost:8787`.
 | --- | --- |
 | `npm run dev` | Start the Vite frontend |
 | `npm run server` | Start the GenLayer relayer |
+| `npm test` | Run the relayer regression tests |
 | `npm run build` | Type-check and build for production |
 | `npm run lint` | Run ESLint |
 
@@ -110,7 +125,7 @@ Vite proxies `/api` requests to `http://localhost:8787`.
 
 `GET /api/health` returns `{ "ok": true }`.
 
-The relayer validates input, executes checks one at a time, waits for finalization, and returns the parsed assessment.
+The relayer validates input, executes checks one at a time, waits for finalization, and returns the assessment decoded from that transaction's own receipt. The response is bound to the submitted food and allergy profile, even if another caller writes to the contract before the response is sent.
 
 ## Security notes
 
